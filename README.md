@@ -15,7 +15,10 @@ tiered billing with a daily cap, and public quick-pay lookup.
   **Staff / Customer tabs**: the server checks the selected tab against the
   account's role and rejects a mismatch, and one email can hold only one
   account across both portals — so identical credentials can never cross
-  from staff into customer (or back).
+  from staff into customer (or back). Staff sign-in also requires the
+  **employee ID** (`PK-XXXXXX`) issued when the account is created — shown
+  to the admin at creation and in the Staff list, and to each staff member
+  in their own profile. Customers sign in with email + password only.
 - **Live slot map** — 60 bays per site across 2 floors (compact, standard,
   EV, accessible, premium) with free / occupied / reserved states.
 - **Gate operations** — Indian plate validation (including BH series),

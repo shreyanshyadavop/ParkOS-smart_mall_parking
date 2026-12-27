@@ -27,9 +27,20 @@ let db;
 try { db = JSON.parse(fs.readFileSync(DATA_FILE,'utf8')); } catch { db = freshDb(); save(); }
 function save(){ const tmp = DATA_FILE+'.tmp'; fs.writeFileSync(tmp, JSON.stringify(db,null,2)); fs.renameSync(tmp, DATA_FILE); }
 function hashPw(pw, salt){ return crypto.pbkdf2Sync(pw, salt, 210000, 32, 'sha256').toString('hex'); }
+const STAFF_ROLES = ['admin','manager','valet'];
+function genEmployeeId(){
+  // e.g. PK-7K2QX9 — no 0/O/1/I so it survives being read aloud at the gate.
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let id;
+  do { id = 'PK-' + Array.from(crypto.randomBytes(6), b => chars[b % chars.length]).join(''); }
+  while (db.users.some(u => u.employeeId === id));
+  return id;
+}
 function makeUser(name,email,password,role,siteId){
   const salt = crypto.randomBytes(16).toString('hex');
-  return { id:crypto.randomUUID(), name, email:email.trim().toLowerCase(), role, siteId:siteId||null, salt, hash:hashPw(password,salt), createdAt:Date.now() };
+  return { id:crypto.randomUUID(), name, email:email.trim().toLowerCase(), role, siteId:siteId||null,
+    employeeId: STAFF_ROLES.includes(role) ? genEmployeeId() : null,
+    salt, hash:hashPw(password,salt), createdAt:Date.now() };
 }
 function auth(req){
   const token = (req.headers.authorization||'').replace('Bearer ','');
@@ -49,14 +60,14 @@ function publicState(user){
   const siteIds = user.role==='admin' ? db.sites.map(s=>s.id) : [user.siteId].filter(Boolean);
   const seeAll = ['admin','manager','valet'].includes(user.role);
   return {
-    user:{ id:user.id,name:user.name,email:user.email,role:user.role,siteId:user.siteId },
+    user:{ id:user.id,name:user.name,email:user.email,role:user.role,siteId:user.siteId,employeeId:user.employeeId||null },
     sites: db.sites,
     bays: db.bays.filter(b=>siteIds.length===0||siteIds.includes(b.siteId)||user.role==='customer'),
     parking: db.parking.filter(p=>seeAll ? siteIds.includes(p.siteId) : p.customerId===user.id),
     reservations: db.reservations.filter(r=>seeAll ? siteIds.includes(r.siteId) : r.customerId===user.id),
     valet: db.valet.filter(v=>seeAll ? siteIds.includes(v.siteId) : v.customerId===user.id),
     payments: seeAll ? db.payments.filter(p=>siteIds.includes(p.siteId)) : db.payments.filter(p=>p.customerId===user.id),
-    staff: user.role==='admin'||user.role==='manager' ? db.users.map(u=>({id:u.id,name:u.name,email:u.email,role:u.role,siteId:u.siteId})) : [],
+    staff: user.role==='admin'||user.role==='manager' ? db.users.map(u=>({id:u.id,name:u.name,email:u.email,role:u.role,siteId:u.siteId,employeeId:u.employeeId||null})) : [],
   };
 }
 
@@ -69,7 +80,7 @@ const server = http.createServer(async (req,res)=>{
       const b=await body(req);
       if(!b.name||!b.email||!b.password||b.password.length<8) return send(res,400,{error:'Name, email and 8+ char password required'});
       const u=makeUser(b.name,b.email,b.password,'admin',null); db.users.push(u); save();
-      return send(res,201,{ok:true});
+      return send(res,201,{ok:true,employeeId:u.employeeId});
     }
     if (req.method==='POST' && url.pathname==='/api/register'){
       const b=await body(req);
@@ -93,9 +104,17 @@ const server = http.createServer(async (req,res)=>{
         return send(res,403,{error: isStaff
           ? 'This is a staff account. Switch to the Staff tab to sign in.'
           : 'This is a customer account. Switch to the Customer tab to sign in.'});
+      // Staff sign-in needs a third factor: the employee ID issued when
+      // the account was created. Customers sign in with email+password.
+      let employeeIdIssued = false;
+      if (isStaff) {
+        if (!u.employeeId) { u.employeeId = genEmployeeId(); employeeIdIssued = true; }
+        else if ((b.employeeId||'').trim().toUpperCase() !== u.employeeId)
+          return send(res,403,{error:'Employee ID does not match this staff account'});
+      }
       const token=crypto.randomBytes(32).toString('hex');
       db.sessions.push({token,userId:u.id,expires:Date.now()+7*864e5}); save();
-      return send(res,200,{token,user:{name:u.name,role:u.role}});
+      return send(res,200,{token,employeeIdIssued,user:{name:u.name,role:u.role,employeeId:u.employeeId||null}});
     }
     if (url.pathname==='/api/quickpay' && req.method==='GET'){
       const plate=(url.searchParams.get('plate')||'').toUpperCase().replace(/[\s-]/g,'');
@@ -114,8 +133,9 @@ const server = http.createServer(async (req,res)=>{
         if(!['admin','manager'].includes(user.role)) return send(res,403,{error:'Not allowed'});
         if(!['manager','valet','customer'].includes(b.role)) return send(res,400,{error:'Invalid role'});
         if(db.users.some(u=>u.email===(b.email||'').trim().toLowerCase())) return send(res,409,{error:'This email already has a ParkOS account (staff or customer)'});
-        db.users.push(makeUser(b.name,b.email,b.password,b.role,b.siteId||user.siteId||'saket')); save();
-        return send(res,201,{ok:true});
+        const nu=makeUser(b.name,b.email,b.password,b.role,b.siteId||user.siteId||'saket');
+        db.users.push(nu); save();
+        return send(res,201,{ok:true,employeeId:nu.employeeId});
       }
       if(url.pathname==='/api/entry' && req.method==='POST'){
         if(!['admin','manager','valet'].includes(user.role)) return send(res,403,{error:'Staff only'});
