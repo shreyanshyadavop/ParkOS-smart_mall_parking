@@ -1,18 +1,13 @@
-<div align="center">
 
 # ParkOS — Smart Mall Parking
 
-**Role-based mall parking: live slot map, gate entry/exit, reservations, valet and tiered billing.**
+Role-based mall parking with a live slot map, gate entry/exit, reservations, valet flow and tiered billing.
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-Render-46E3B7?style=for-the-badge)](https://parkos-smart-mall-parking.onrender.com)
-[![Node](https://img.shields.io/badge/Node-%3E%3D18-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org)
-[![Postgres](https://img.shields.io/badge/Postgres-Supabase-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](https://supabase.com)
-[![Tests](https://img.shields.io/badge/tests-13%20passing-brightgreen?style=for-the-badge)](#run-locally)
 
 **Live:** https://parkos-smart-mall-parking.onrender.com
 <br><sub>Free tier — the first request after idle takes a few seconds to wake the service.</sub>
 
-</div>
 
 Mall parking management for multiple sites, with separate portals for
 **Admin, Manager, Valet and Customer**, a live bay/slot map, gate entry/exit
