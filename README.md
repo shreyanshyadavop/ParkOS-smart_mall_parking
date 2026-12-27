@@ -1,12 +1,46 @@
+<div align="center">
+
 # ParkOS — Smart Mall Parking
 
-**Live demo:** https://parkos-smart-mall-parking.onrender.com
-(free tier — first request after idle takes a few seconds to wake)
+**Role-based mall parking: live slot map, gate entry/exit, reservations, valet and tiered billing.**
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Render-46E3B7?style=for-the-badge)](https://parkos-smart-mall-parking.onrender.com)
+[![Node](https://img.shields.io/badge/Node-%3E%3D18-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org)
+[![Postgres](https://img.shields.io/badge/Postgres-Supabase-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](https://supabase.com)
+[![Tests](https://img.shields.io/badge/tests-13%20passing-brightgreen?style=for-the-badge)](#run-locally)
+
+**Live:** https://parkos-smart-mall-parking.onrender.com
+<br><sub>Free tier — the first request after idle takes a few seconds to wake the service.</sub>
+
+</div>
 
 Mall parking management for multiple sites, with separate portals for
 **Admin, Manager, Valet and Customer**, a live bay/slot map, gate entry/exit
 with Indian number-plate validation, advance reservations, a valet workflow,
 tiered billing with a daily cap, and public quick-pay lookup.
+
+## At a glance
+
+| Area | What it does |
+|---|---|
+| Portals | Admin / Manager / Valet / Customer, login-first, Staff–Customer tab partition |
+| Slot map | 60 bays per site, 2 floors, compact / standard / EV / accessible / premium |
+| Gate | Indian plate validation (incl. BH series), duplicate guard, auto bay allocation |
+| Billing | 15-min grace, hourly rate, per-24h daily cap, payment recorded (no gateway) |
+| Reservations | Advance hold, max 3 per account, 2-hour expiry, cancel frees the bay |
+| Valet | Requested → accepted → parked → retrieval → delivered |
+| Storage | Postgres JSONB row via `DATABASE_URL`, JSON file fallback, `/api/health` reports mode |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Admin / Manager / Valet / Customer] -->|Browser| F[public/index.html<br/>vanilla JS SPA]
+    F -->|JSON API| S[server.js<br/>Node http, PBKDF2 auth]
+    S -->|DATABASE_URL set| DB[(Postgres / Supabase<br/>parkos_state JSONB row)]
+    S -->|no DATABASE_URL| J[(data.json fallback)]
+    Q[Public quick-pay] -->|plate lookup| S
+```
 
 ## Features
 
@@ -109,3 +143,49 @@ Staff section.
   quick-pay only shows the amount due.
 - Single-process server; fine for a demo/single mall, not for high-traffic
   multi-mall production without a real database and horizontal scaling.
+
+## Project structure
+
+```
+server.js            Node http server: API, auth, billing, storage (Postgres/JSON)
+public/index.html    Single-page frontend (vanilla JS)
+tests/               Node test suite (smoke + legacy-admin)
+render.yaml          Render Blueprint (build, start, DATABASE_URL placeholder)
+SECURITY.md          Code-accurate security model and known limits
+```
+
+## API overview
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | Liveness + `setupNeeded` + active `storage` (`postgres`/`json`) |
+| `POST /api/setup` | First-run admin creation (only when no users exist) |
+| `POST /api/register` / `POST /api/login` / `POST /api/logout` | Customer registration, portal-checked login, server-side session revoke |
+| `GET /api/quickpay?plate=...` | No-login amount lookup, plate masked |
+| `GET /api/state` | Role-scoped dashboard state |
+| `POST /api/staff` | Admin/manager creates staff (employee ID issued) |
+| `POST /api/entry` / `POST /api/exit` | Gate entry (plate validation, bay allocation) / exit billing |
+| `POST /api/vehicles` | Customer links a plate to their account |
+| `POST /api/reserve` / `POST /api/reserve/cancel` | Reservation hold / cancel |
+| `POST /api/valet` | Valet request and staff advancement |
+
+## Environment variables
+
+| Variable | Required | Notes |
+|---|---|---|
+| `DATABASE_URL` | For persistence | Postgres connection string (e.g. Supabase transaction pooler URI). Replace `[YOUR-PASSWORD]` **including the brackets** with the database password; URL-encode special characters (`@ # / ?`) in the password or the URL will be invalid. Never commit it. |
+| `PORT` | No | Set by Render; defaults to 3000 locally. |
+| `DATA_FILE` | No | JSON fallback path when `DATABASE_URL` is unset. |
+
+## Troubleshooting
+
+- **`Cannot find module 'pg'`** — the build command did not install
+  dependencies. Use `npm install --omit=dev`.
+- **`storage init failed: Invalid URL`** — `DATABASE_URL` is malformed:
+  leftover `[YOUR-PASSWORD]` brackets, or unencoded special characters in
+  the password. Fix the value in Render → Environment and redeploy.
+- **Data reset after redeploy** — `DATABASE_URL` is not set, so the JSON
+  fallback was used. Check `GET /api/health` → `"storage":"postgres"`.
+- **Admin locked out (employee ID unknown)** — sign in on the Staff tab
+  with email + password and the ID field blank; the ID is then shown in a
+  banner and in the sidebar.
