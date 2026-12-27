@@ -63,6 +63,13 @@ button,input,select{font:inherit;color:inherit}
 .login-box{width:100%;max-width:400px}
 .login-box h2{font-size:26px;margin:8px 0 6px}
 .login-box .sub{color:var(--muted);margin-bottom:28px}
+.portal-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#eef0f3;border:1px solid var(--line);
+  border-radius:12px;padding:4px;margin-bottom:22px}
+.portal-tabs button{border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14.5px;
+  font-weight:620;color:var(--muted);cursor:pointer;transition:background .15s ease,color .15s ease,box-shadow .15s ease}
+.portal-tabs button:hover{color:var(--ink)}
+.portal-tabs button[aria-selected="true"]{background:#fff;color:var(--ink);box-shadow:0 1px 3px rgba(20,24,31,.12)}
+.portal-note{font-size:13px;color:var(--muted);margin:-12px 0 22px;text-align:center}
 .stack{display:flex;flex-direction:column;gap:16px}
 .stack .btn{width:100%;padding:12px}
 .switch-line{margin-top:20px;font-size:14px;color:var(--muted);text-align:center}
@@ -192,7 +199,7 @@ tr:last-child td{border-bottom:0}
 <script>
 'use strict';
 let token = localStorage.getItem('parkos_token') || '';
-let state = null, registering = false, siteFilter = 'all';
+let state = null, registering = false, siteFilter = 'all', portal = 'staff';
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN');
@@ -242,7 +249,13 @@ function loginView(setup) {
         <h2>${setup ? 'Create the admin account' : registering ? 'Create your account' : 'Sign in to ParkOS'}</h2>
         <p class="sub">${setup ? 'This account runs the whole system. There is no default login.'
           : registering ? 'Reserve bays and track your parking from one place.'
-          : 'Staff and customers sign in with the same account.'}</p>
+          : 'Choose who you are, then sign in. Staff and customer accounts are kept separate.'}</p>
+        ${setup || registering ? '' : `
+        <div class="portal-tabs" role="tablist" aria-label="Sign in as">
+          <button type="button" role="tab" id="tabStaff" aria-selected="${portal === 'staff'}">Staff</button>
+          <button type="button" role="tab" id="tabCustomer" aria-selected="${portal === 'customer'}">Customer</button>
+        </div>
+        <p class="portal-note">${portal === 'staff' ? 'Admin, manager and valet sign in here.' : 'Park, reserve and pay — customer sign-in.'}</p>`}
         <form class="stack" id="authForm">
           ${setup || registering ? `<div class="field"><label for="name">Full name</label>
             <input id="name" autocomplete="name" placeholder="Your name" required></div>` : ''}
@@ -271,7 +284,17 @@ function loginView(setup) {
   document.getElementById('authForm').addEventListener('submit', e => { e.preventDefault(); doAuth(setup); });
   document.getElementById('qpForm').addEventListener('submit', e => { e.preventDefault(); quickpay(); });
   const sw = document.getElementById('switchBtn');
-  if (sw) sw.addEventListener('click', () => { registering = !registering; loginView(false); });
+  if (sw) sw.addEventListener('click', () => { registering = !registering; if (registering) portal = 'customer'; loginView(false); });
+  for (const [id, p] of [['tabStaff', 'staff'], ['tabCustomer', 'customer']]) {
+    const tab = document.getElementById(id);
+    if (tab) tab.addEventListener('click', () => {
+      if (portal === p) return;
+      const email = document.getElementById('email').value;
+      portal = p; loginView(false);
+      document.getElementById('email').value = email;
+      document.getElementById('pw').focus();
+    });
+  }
   document.getElementById(setup || registering ? 'name' : 'email').focus();
 }
 async function doAuth(setup) {
@@ -283,9 +306,9 @@ async function doAuth(setup) {
       email: document.getElementById('email').value.trim(),
       password: document.getElementById('pw').value
     };
-    if (setup) await api('/api/setup', { method: 'POST', body });
-    else if (registering) await api('/api/register', { method: 'POST', body });
-    const d = await api('/api/login', { method: 'POST', body });
+    if (setup) { await api('/api/setup', { method: 'POST', body }); portal = 'staff'; }
+    else if (registering) { await api('/api/register', { method: 'POST', body }); portal = 'customer'; }
+    const d = await api('/api/login', { method: 'POST', body: { ...body, portal } });
     token = d.token; localStorage.setItem('parkos_token', token);
     registering = false; await load();
   } catch (e) { err.textContent = e.message; busy(btn, false); }

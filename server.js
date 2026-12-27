@@ -29,7 +29,7 @@ function save(){ const tmp = DATA_FILE+'.tmp'; fs.writeFileSync(tmp, JSON.string
 function hashPw(pw, salt){ return crypto.pbkdf2Sync(pw, salt, 210000, 32, 'sha256').toString('hex'); }
 function makeUser(name,email,password,role,siteId){
   const salt = crypto.randomBytes(16).toString('hex');
-  return { id:crypto.randomUUID(), name, email:email.toLowerCase(), role, siteId:siteId||null, salt, hash:hashPw(password,salt), createdAt:Date.now() };
+  return { id:crypto.randomUUID(), name, email:email.trim().toLowerCase(), role, siteId:siteId||null, salt, hash:hashPw(password,salt), createdAt:Date.now() };
 }
 function auth(req){
   const token = (req.headers.authorization||'').replace('Bearer ','');
@@ -74,14 +74,25 @@ const server = http.createServer(async (req,res)=>{
     if (req.method==='POST' && url.pathname==='/api/register'){
       const b=await body(req);
       if(!b.name||!b.email||!b.password||b.password.length<8) return send(res,400,{error:'Name, email and 8+ char password required'});
-      if(db.users.some(u=>u.email===b.email.toLowerCase())) return send(res,409,{error:'Email already registered'});
+      if(db.users.some(u=>u.email===b.email.trim().toLowerCase())) return send(res,409,{error:'This email already has a ParkOS account (staff or customer). Sign in instead.'});
       db.users.push(makeUser(b.name,b.email,b.password,'customer',b.siteId||'saket')); save();
       return send(res,201,{ok:true});
     }
     if (req.method==='POST' && url.pathname==='/api/login'){
       const b=await body(req);
-      const u=db.users.find(x=>x.email===(b.email||'').toLowerCase());
-      if(!u || hashPw(b.password||'',u.salt)!==u.hash) return send(res,401,{error:'Invalid email or password'});
+      // Portal partition: the sign-in screen asks Staff or Customer first,
+      // and the account's role must match that choice. One email = one
+      // account across both portals (enforced at register/staff creation),
+      // so identical credentials can never cross into the other portal.
+      if(!['staff','customer'].includes(b.portal)) return send(res,400,{error:'Choose Staff or Customer to sign in'});
+      const u=db.users.find(x=>x.email===(b.email||'').trim().toLowerCase());
+      const ok = u && crypto.timingSafeEqual(Buffer.from(hashPw(b.password||'',u.salt)), Buffer.from(u.hash));
+      if(!ok) return send(res,401,{error:'Invalid email or password'});
+      const isStaff = ['admin','manager','valet'].includes(u.role);
+      if((b.portal==='staff') !== isStaff)
+        return send(res,403,{error: isStaff
+          ? 'This is a staff account. Switch to the Staff tab to sign in.'
+          : 'This is a customer account. Switch to the Customer tab to sign in.'});
       const token=crypto.randomBytes(32).toString('hex');
       db.sessions.push({token,userId:u.id,expires:Date.now()+7*864e5}); save();
       return send(res,200,{token,user:{name:u.name,role:u.role}});
@@ -102,7 +113,7 @@ const server = http.createServer(async (req,res)=>{
       if(url.pathname==='/api/staff' && req.method==='POST'){
         if(!['admin','manager'].includes(user.role)) return send(res,403,{error:'Not allowed'});
         if(!['manager','valet','customer'].includes(b.role)) return send(res,400,{error:'Invalid role'});
-        if(db.users.some(u=>u.email===(b.email||'').toLowerCase())) return send(res,409,{error:'Email exists'});
+        if(db.users.some(u=>u.email===(b.email||'').trim().toLowerCase())) return send(res,409,{error:'This email already has a ParkOS account (staff or customer)'});
         db.users.push(makeUser(b.name,b.email,b.password,b.role,b.siteId||user.siteId||'saket')); save();
         return send(res,201,{ok:true});
       }

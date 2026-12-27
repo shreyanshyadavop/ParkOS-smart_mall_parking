@@ -11,7 +11,11 @@ tiered billing with a daily cap, and public quick-pay lookup.
   (own site), Valet (gate + valet queue), Customer (own parking,
   reservations, valet requests). Customers self-register; staff accounts are
   created by admin/manager. No demo accounts, no default password: the first
-  run shows a setup form to create the admin.
+  run shows a setup form to create the admin. The sign-in screen has
+  **Staff / Customer tabs**: the server checks the selected tab against the
+  account's role and rejects a mismatch, and one email can hold only one
+  account across both portals — so identical credentials can never cross
+  from staff into customer (or back).
 - **Live slot map** — 60 bays per site across 2 floors (compact, standard,
   EV, accessible, premium) with free / occupied / reserved states.
 - **Gate operations** — Indian plate validation (including BH series),
