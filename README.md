@@ -1,5 +1,8 @@
 # ParkOS — Smart Mall Parking
 
+**Live demo:** https://parkos-smart-mall-parking.onrender.com
+(free tier — first request after idle takes a few seconds to wake)
+
 Mall parking management for multiple sites, with separate portals for
 **Admin, Manager, Valet and Customer**, a live bay/slot map, gate entry/exit
 with Indian number-plate validation, advance reservations, a valet workflow,
