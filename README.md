@@ -57,9 +57,13 @@ tiered billing with a daily cap, and public quick-pay lookup.
 
 ## Tech stack
 
-- **Server:** Node.js (>=18) built-in `http` only — zero dependencies.
-- **Storage:** JSON file (`data.json`, override with `DATA_FILE`). Writes are
-  atomic (temp file + rename).
+- **Server:** Node.js (>=18) built-in `http`; one dependency (`pg`) for
+  Postgres storage.
+- **Storage:** Postgres when `DATABASE_URL` is set (e.g. Supabase) — the
+  whole state lives in one JSONB row (`parkos_state`) and survives
+  restarts/redeploys. Without it, a local JSON file (`data.json`, override
+  with `DATA_FILE`, atomic temp-file + rename writes) — fine locally,
+  ephemeral on Render's free tier. `/api/health` reports which is active.
 - **Auth:** email + password, PBKDF2-HMAC-SHA256 (210,000 iterations,
   per-user salt), opaque bearer tokens stored SHA-256-hashed. See
   `SECURITY.md` for the full, code-accurate security model.
@@ -80,18 +84,24 @@ Staff section.
 
 1. Render dashboard → **New → Web Service**.
 2. Connect this GitHub repository (`ParkOS-smart_mall_parking`), branch `main`.
-3. Runtime: **Node**. Build command: `echo "no build needed"` (or leave the
+3. Runtime: **Node**. Build command: `npm install --omit=dev` (or leave the
    `render.yaml` defaults — Render can also use **New → Blueprint**).
 4. Start command: `node server.js`. Instance type: **Free**.
-5. Deploy. Render sets `PORT` automatically; the server reads it.
-6. Open the service URL and create the admin account on first run.
+5. For persistent data, create a free Postgres database (e.g. at
+   supabase.com), copy its connection string, and add it in Render →
+   your service → **Environment** as `DATABASE_URL`. The same database can
+   be shared with other apps; ParkOS only uses its `parkos_state` table.
+   Never commit the connection string to Git.
+6. Deploy. Render sets `PORT` automatically; the server reads it.
+7. Open the service URL and create the admin account on first run.
 
 ## Limitations
 
-- **Storage is a JSON file.** On Render's free tier the filesystem is
-  ephemeral, so data resets on redeploy/restart. For production, move to
-  Postgres (Render add-on) — the API layer is isolated in `server.js` for
-  that swap.
+- **Storage is one JSONB row in Postgres** (when `DATABASE_URL` is set),
+  not normalized tables. That is durable and simple at this scale, but a
+  high-traffic multi-mall deployment would want proper tables, indexes and
+  transactions per entity. Without `DATABASE_URL` it falls back to a JSON
+  file that resets on Render redeploy/restart.
 - **Payments are recorded, not processed.** No payment gateway integration;
   quick-pay only shows the amount due.
 - Single-process server; fine for a demo/single mall, not for high-traffic

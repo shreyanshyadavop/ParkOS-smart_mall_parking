@@ -1,9 +1,12 @@
 # Security model
 
 This describes the code in this repository as it actually is: a single
-zero-dependency Node.js (`http`) server in `server.js`, a vanilla-JS
-single-page frontend in `public/index.html`, and a JSON file (`data.json`)
-for storage. There is no ORM, no React, and no separate API service.
+Node.js (`http`) server in `server.js` (one dependency, `pg`), a vanilla-JS
+single-page frontend in `public/index.html`, and storage in Postgres when
+`DATABASE_URL` is set (one JSONB row, `parkos_state`), otherwise a local
+JSON file (`data.json`). There is no ORM, no React, and no separate API
+service. The database connection string is read from the environment only
+and must never be committed.
 
 ## Authentication
 
@@ -38,7 +41,7 @@ for storage. There is no ORM, no React, and no separate API service.
   sets it), so a deployment without a trusted proxy in front could be
   spoofed around this limit.
 - **Sessions:** 256-bit random bearer tokens, stored only as SHA-256 hashes
-  in `data.json`, 7-day expiry, expired sessions pruned at sign-in.
+  in the storage row/file, 7-day expiry, expired sessions pruned at sign-in.
   `POST /api/logout` revokes the presented session server-side. There is no
   password-change or deactivation endpoint, so those revocation paths do not
   exist. The frontend keeps the token in `localStorage`, so any XSS would be
@@ -101,11 +104,12 @@ for storage. There is no ORM, no React, and no separate API service.
 
 ## Known limitations
 
-- **Storage is a JSON file** with atomic replace-on-write. It holds password
-  hashes, session-token hashes and all operational data in one file; anyone
-  with the file has the hashes. On Render's free tier the filesystem is
-  ephemeral, so data resets on redeploy/restart. There is no backup,
-  encryption at rest, or multi-process safety.
+- **Storage is a single JSONB row** (Postgres, when `DATABASE_URL` is set)
+  or a JSON file with atomic replace-on-write (fallback). It holds password
+  hashes, session-token hashes and all operational data together; anyone
+  with database/file access has the hashes. The JSON fallback resets on
+  Render redeploy/restart. There is no backup policy, field-level
+  encryption, or multi-process safety (run one instance).
 - **No email verification, password reset, account deactivation, or audit
   log** (an unused `audit` array exists in the data file; nothing writes to
   it).

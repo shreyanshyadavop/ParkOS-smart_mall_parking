@@ -35,9 +35,49 @@ function freshDb() {
   ];
   return { users:[], sessions:[], sites, bays:[...seedBays('saket'),...seedBays('andheri')], parking:[], reservations:[], valet:[], payments:[], audit:[] };
 }
-let db;
-try { db = JSON.parse(fs.readFileSync(DATA_FILE,'utf8')); } catch { db = freshDb(); save(); }
-function save(){ const tmp = DATA_FILE+'.tmp'; fs.writeFileSync(tmp, JSON.stringify(db,null,2)); fs.renameSync(tmp, DATA_FILE); }
+let db = freshDb();
+let storageMode = 'json';
+// JSON fallback loads synchronously (local dev + tests). With DATABASE_URL,
+// initStorage() replaces this with the Postgres row before listening.
+if (!process.env.DATABASE_URL) {
+  try { db = JSON.parse(fs.readFileSync(DATA_FILE,'utf8')); }
+  catch { db = freshDb(); }
+}
+let pgPool = null;
+let saveQueue = Promise.resolve();
+// Storage: if DATABASE_URL is set (e.g. Supabase Postgres), the whole state
+// lives in one JSONB row (parkos_state) so it survives Render restarts and
+// redeploys. Without it, state is a local JSON file (DATA_FILE) — fine for
+// local dev, ephemeral on Render's free tier. The in-memory shape is the
+// same either way; only load/save differ.
+function save(){
+  if (!pgPool) {
+    const tmp = DATA_FILE+'.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(db,null,2)); fs.renameSync(tmp, DATA_FILE);
+    return Promise.resolve();
+  }
+  const snapshot = JSON.stringify(db);
+  // Serialize writes so a slow upsert can never overwrite a newer state.
+  saveQueue = saveQueue.then(() => pgPool.query(
+    'INSERT INTO parkos_state (id, data) VALUES (1, $1::jsonb) ' +
+    'ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data', [snapshot]))
+    .catch(err => console.error('ParkOS: Postgres save failed:', err.message));
+  return saveQueue;
+}
+async function initStorage(){
+  const url = process.env.DATABASE_URL;
+  if (!url) return storageMode; // JSON fallback already loaded above
+  const { Pool } = require('pg');
+  pgPool = new Pool({ connectionString: url,
+    ssl: /supabase|sslmode=require/.test(url) ? { rejectUnauthorized: false } : undefined,
+    max: 3 });
+  await pgPool.query('CREATE TABLE IF NOT EXISTS parkos_state (id int PRIMARY KEY, data jsonb NOT NULL)');
+  const { rows } = await pgPool.query('SELECT data FROM parkos_state WHERE id = 1');
+  if (rows.length && rows[0].data && Array.isArray(rows[0].data.users)) db = rows[0].data;
+  else { db = freshDb(); await save(); }
+  storageMode = 'postgres';
+  return storageMode;
+}
 function hashPw(pw, salt){ return crypto.pbkdf2Sync(pw, salt, 210000, 32, 'sha256').toString('hex'); }
 const DUMMY_SALT = crypto.randomBytes(16).toString('hex');
 function genEmployeeId(){
@@ -240,13 +280,13 @@ function publicState(user){
 const server = http.createServer(async (req,res)=>{
   const url = new URL(req.url, 'http://x');
   try{
-    if (url.pathname.startsWith('/api/') && expireReservations()) save();
-    if (url.pathname==='/api/health') return send(res,200,{ok:true,setupNeeded:db.users.length===0});
+    if (url.pathname.startsWith('/api/') && expireReservations()) await save();
+    if (url.pathname==='/api/health') return send(res,200,{ok:true,setupNeeded:db.users.length===0,storage:storageMode});
     if (req.method==='POST' && url.pathname==='/api/setup'){
       if (db.users.length) return send(res,409,{error:'Setup already done'});
       const b=await body(req);
       if(!validAccountFields(b)) return send(res,400,{error:'Name, valid email and 8+ char password required'});
-      const u=makeUser(b.name,b.email,b.password,'admin',null); db.users.push(u); save();
+      const u=makeUser(b.name,b.email,b.password,'admin',null); db.users.push(u); await save();
       return send(res,201,{ok:true,employeeId:u.employeeId});
     }
     if (req.method==='POST' && url.pathname==='/api/register'){
@@ -255,7 +295,7 @@ const server = http.createServer(async (req,res)=>{
       if(b.siteId && !validSite(b.siteId)) return send(res,400,{error:'Unknown site'});
       if(db.users.some(u=>u.email===b.email.trim().toLowerCase())) return send(res,409,{error:'This email already has a ParkOS account (staff or customer). Sign in instead.'});
       if(b.plate && !PLATE.test(normPlate(b.plate))) return send(res,400,{error:'Invalid Indian plate format'});
-      db.users.push(makeUser(b.name,b.email,b.password,'customer',b.siteId||'saket',b.plate)); save();
+      db.users.push(makeUser(b.name,b.email,b.password,'customer',b.siteId||'saket',b.plate)); await save();
       return send(res,201,{ok:true});
     }
     if (req.method==='POST' && url.pathname==='/api/login'){
@@ -297,7 +337,7 @@ const server = http.createServer(async (req,res)=>{
       loginFailures.delete(clientIp(req) + '|' + email);
       const token=crypto.randomBytes(32).toString('hex');
       db.sessions = db.sessions.filter(s => s.expires > Date.now());
-      db.sessions.push({tokenHash:tokenHash(token),userId:u.id,expires:Date.now()+SESSION_TTL_MS}); save();
+      db.sessions.push({tokenHash:tokenHash(token),userId:u.id,expires:Date.now()+SESSION_TTL_MS}); await save();
       return send(res,200,{token,employeeIdIssued,user:{name:u.name,role:u.role,employeeId:u.employeeId||null}});
     }
     if (url.pathname==='/api/quickpay' && req.method==='GET'){
@@ -320,7 +360,7 @@ const server = http.createServer(async (req,res)=>{
         // Revoke this session server-side; the token stops working even if
         // a copy of it survives in the browser.
         const h = tokenHash(/^Bearer (.+)$/.exec(req.headers.authorization)[1]);
-        db.sessions = db.sessions.filter(s => s.tokenHash !== h); save();
+        db.sessions = db.sessions.filter(s => s.tokenHash !== h); await save();
         return send(res,200,{ok:true});
       }
       if(url.pathname==='/api/staff' && req.method==='POST'){
@@ -333,7 +373,7 @@ const server = http.createServer(async (req,res)=>{
         if(scope.error) return send(res,scope.status,{error:scope.error});
         if(db.users.some(u=>u.email===b.email.trim().toLowerCase())) return send(res,409,{error:'This email already has a ParkOS account (staff or customer)'});
         const nu=makeUser(b.name,b.email,b.password,b.role,scope.siteId);
-        db.users.push(nu); save();
+        db.users.push(nu); await save();
         return send(res,201,{ok:true,employeeId:nu.employeeId});
       }
       if(url.pathname==='/api/entry' && req.method==='POST'){
@@ -365,7 +405,7 @@ const server = http.createServer(async (req,res)=>{
           if (cust) { customerId=cust.id; linked='plate'; }
         }
         const rec={id:crypto.randomUUID(),plate,siteId,bayId:bay.id,bayLabel:bay.label,entryAt:Date.now(),status:'active',customerId,linkedBy:linked,ticket:crypto.randomBytes(5).toString('hex').toUpperCase()};
-        db.parking.push(rec); save();
+        db.parking.push(rec); await save();
         return send(res,201,rec);
       }
       if(url.pathname==='/api/exit' && req.method==='POST'){
@@ -378,7 +418,7 @@ const server = http.createServer(async (req,res)=>{
         p.status='closed'; p.exitAt=Date.now(); p.amount=q.amount;
         const bay=db.bays.find(x=>x.id===p.bayId); if(bay) bay.status='free';
         db.payments.push({id:crypto.randomUUID(),siteId:p.siteId,customerId:p.customerId,linkedBy:p.linkedBy||null,plate:p.plate,amount:q.amount,method:['cash','upi','card'].includes(b.method)?b.method:'cash',at:Date.now()});
-        save(); return send(res,200,{...p,...q});
+        await save(); return send(res,200,{...p,...q});
       }
       if(url.pathname==='/api/vehicles' && req.method==='POST'){
         if(user.role!=='customer') return send(res,403,{error:'Customer accounts only'});
@@ -386,7 +426,7 @@ const server = http.createServer(async (req,res)=>{
         if(!PLATE.test(plate)) return send(res,400,{error:'Invalid Indian plate format'});
         user.plates=user.plates||[];
         if(!user.plates.includes(plate)) user.plates.push(plate);
-        save(); return send(res,200,{ok:true,plates:user.plates});
+        await save(); return send(res,200,{ok:true,plates:user.plates});
       }
       if(url.pathname==='/api/reserve' && req.method==='POST'){
         const scope = scopedSite(user, b.siteId, { customerAnySite:true });
@@ -404,7 +444,7 @@ const server = http.createServer(async (req,res)=>{
         bay.status='reserved';
         const now=Date.now();
         const rec={id:crypto.randomUUID(),plate,siteId,bayId:bay.id,bayLabel:bay.label,arrival:b.arrival||null,status:'held',customerId:user.id,at:now,expiresAt:now+RESERVATION_TTL_MS,code:crypto.randomBytes(5).toString('hex').toUpperCase()};
-        db.reservations.push(rec); save(); return send(res,201,rec);
+        db.reservations.push(rec); await save(); return send(res,201,rec);
       }
       if(url.pathname==='/api/reserve/cancel' && req.method==='POST'){
         const r=db.reservations.find(x=>x.id===b.id);
@@ -413,7 +453,7 @@ const server = http.createServer(async (req,res)=>{
         if(!owner && !(isStaff(user) && canAccessSite(user,r.siteId)))
           return send(res,403,{error:'Not allowed'});
         if(r.status!=='held') return send(res,409,{error:'Only a held reservation can be cancelled'});
-        r.status='cancelled'; freeBayIfUnheld(r.bayId); save();
+        r.status='cancelled'; freeBayIfUnheld(r.bayId); await save();
         return send(res,200,r);
       }
       if(url.pathname==='/api/valet' && req.method==='POST'){
@@ -425,7 +465,7 @@ const server = http.createServer(async (req,res)=>{
           if(db.valet.some(v=>v.plate===plate&&v.siteId===scope.siteId&&v.status!=='delivered'))
             return send(res,409,{error:'A valet request for this plate is already open at this site'});
           const rec={id:crypto.randomUUID(),plate,siteId:scope.siteId,status:'requested',customerId:user.id,at:Date.now()};
-          db.valet.push(rec); save(); return send(res,201,rec);
+          db.valet.push(rec); await save(); return send(res,201,rec);
         }
         // Advancing the valet queue is staff work, at the staff member's site.
         if(!isStaff(user)) return send(res,403,{error:'Staff only'});
@@ -433,7 +473,7 @@ const server = http.createServer(async (req,res)=>{
         if(!canAccessSite(user,v.siteId)) return send(res,403,{error:'Not allowed for this site'});
         const next={requested:'accepted',accepted:'parked',parked:'retrieval',retrieval:'delivered'};
         if(!next[v.status]) return send(res,409,{error:'Already delivered'});
-        v.status=next[v.status]; save(); return send(res,200,v);
+        v.status=next[v.status]; await save(); return send(res,200,v);
       }
       return send(res,404,{error:'Unknown API'});
     }
@@ -446,5 +486,9 @@ const server = http.createServer(async (req,res)=>{
     res.end(fs.readFileSync(fp));
   }catch(e){ send(res,e.status||500,{error:e.status?e.message:'Server error'}); }
 });
-if(require.main===module) server.listen(PORT,()=>console.log('ParkOS listening on '+PORT));
-module.exports={server,bill,PLATE,expireReservations,MAX_ACTIVE_RESERVATIONS,RESERVATION_TTL_MS};
+if(require.main===module){
+  initStorage()
+    .then(mode => server.listen(PORT,()=>console.log('ParkOS listening on '+PORT+' (storage: '+mode+')')))
+    .catch(err => { console.error('ParkOS: storage init failed:', err.message); process.exit(1); });
+}
+module.exports={server,bill,PLATE,expireReservations,MAX_ACTIVE_RESERVATIONS,RESERVATION_TTL_MS,initStorage};
