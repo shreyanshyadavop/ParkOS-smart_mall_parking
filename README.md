@@ -28,6 +28,14 @@ tiered billing with a daily cap, and public quick-pay lookup.
 - **Reservations** — reserve a bay in advance, get a reservation code.
 - **Valet flow** — requested → accepted → parked → retrieval → delivered,
   advanced by staff.
+- **Customer history** — customers see their own past parking sessions,
+  payments and reservations, plus total visits / total spent / last-visit
+  stats. Visits link to the account three ways, and every row is labelled
+  with which: the account itself (reservation/valet), the customer email
+  staff entered at the gate, or a plate saved on the account (at
+  registration, via "Link vehicle", or from their own reservation/valet
+  request). A plate match associates records for that plate — it is not
+  proof of ownership, and the history screen says so.
 - **Quick pay** — no-login amount lookup by plate (plate shown masked).
 - **Multi-site** — Saket (Delhi) and Andheri (Mumbai) seeded with their own
   bays and tariffs; data is scoped per site for staff roles.

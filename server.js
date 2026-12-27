@@ -36,10 +36,12 @@ function genEmployeeId(){
   while (db.users.some(u => u.employeeId === id));
   return id;
 }
-function makeUser(name,email,password,role,siteId){
+function normPlate(p){ return (p||'').toUpperCase().replace(/[\s-]/g,''); }
+function makeUser(name,email,password,role,siteId,plate){
   const salt = crypto.randomBytes(16).toString('hex');
   return { id:crypto.randomUUID(), name, email:email.trim().toLowerCase(), role, siteId:siteId||null,
     employeeId: STAFF_ROLES.includes(role) ? genEmployeeId() : null,
+    plates: plate ? [normPlate(plate)] : [],
     salt, hash:hashPw(password,salt), createdAt:Date.now() };
 }
 function auth(req){
@@ -56,17 +58,62 @@ function bill(site, entryAt, exitAt){
   const hours = Math.ceil((mins - site.tariff.graceMin)/60);
   return { mins, amount: Math.min(hours*site.tariff.hourly, site.tariff.dailyCap) };
 }
+// Plates we can honestly associate with a customer: plates they saved on
+// their account, plus plates from their own reservations / valet requests /
+// already-linked sessions. A plate match is an association, not proof of
+// ownership — the UI says so wherever plate-linked records are shown.
+function knownPlates(user){
+  const plates = new Set(user.plates || []);
+  for (const r of [...db.reservations, ...db.valet, ...db.parking])
+    if (r.customerId === user.id && r.plate) plates.add(normPlate(r.plate));
+  return plates;
+}
+function linkedBy(rec, user, plates){
+  if (rec.customerId === user.id) return rec.linkedBy || 'account';
+  if (rec.plate && plates.has(normPlate(rec.plate))) return 'plate';
+  return null;
+}
+function customerHistory(user){
+  const plates = knownPlates(user);
+  const sessions = db.parking
+    .map(p => ({ ...p, linkedBy: linkedBy(p, user, plates) }))
+    .filter(p => p.linkedBy)
+    .sort((a,b) => b.entryAt - a.entryAt);
+  const payments = db.payments
+    .map(p => ({ ...p, linkedBy: linkedBy(p, user, plates) }))
+    .filter(p => p.linkedBy)
+    .sort((a,b) => b.at - a.at);
+  const reservations = db.reservations
+    .filter(r => r.customerId === user.id)
+    .sort((a,b) => (b.at||0) - (a.at||0));
+  const closed = sessions.filter(s => s.status === 'closed');
+  return {
+    plates: [...plates],
+    sessions, payments, reservations,
+    stats: {
+      totalVisits: sessions.length,
+      completedVisits: closed.length,
+      activeVisits: sessions.length - closed.length,
+      totalSpent: payments.reduce((a,p) => a + (p.amount||0), 0),
+      paymentsCount: payments.length,
+      reservationsCount: reservations.length,
+      lastVisitAt: sessions.length ? sessions[0].entryAt : null,
+    },
+  };
+}
 function publicState(user){
   const siteIds = user.role==='admin' ? db.sites.map(s=>s.id) : [user.siteId].filter(Boolean);
   const seeAll = ['admin','manager','valet'].includes(user.role);
+  const history = seeAll ? null : customerHistory(user);
   return {
-    user:{ id:user.id,name:user.name,email:user.email,role:user.role,siteId:user.siteId,employeeId:user.employeeId||null },
+    user:{ id:user.id,name:user.name,email:user.email,role:user.role,siteId:user.siteId,employeeId:user.employeeId||null,plates:user.plates||[] },
     sites: db.sites,
     bays: db.bays.filter(b=>siteIds.length===0||siteIds.includes(b.siteId)||user.role==='customer'),
-    parking: db.parking.filter(p=>seeAll ? siteIds.includes(p.siteId) : p.customerId===user.id),
-    reservations: db.reservations.filter(r=>seeAll ? siteIds.includes(r.siteId) : r.customerId===user.id),
+    parking: seeAll ? db.parking.filter(p=>siteIds.includes(p.siteId)) : history.sessions,
+    reservations: seeAll ? db.reservations.filter(r=>siteIds.includes(r.siteId)) : history.reservations,
     valet: db.valet.filter(v=>seeAll ? siteIds.includes(v.siteId) : v.customerId===user.id),
-    payments: seeAll ? db.payments.filter(p=>siteIds.includes(p.siteId)) : db.payments.filter(p=>p.customerId===user.id),
+    payments: seeAll ? db.payments.filter(p=>siteIds.includes(p.siteId)) : history.payments,
+    history,
     staff: user.role==='admin'||user.role==='manager' ? db.users.map(u=>({id:u.id,name:u.name,email:u.email,role:u.role,siteId:u.siteId,employeeId:u.employeeId||null})) : [],
   };
 }
@@ -86,7 +133,8 @@ const server = http.createServer(async (req,res)=>{
       const b=await body(req);
       if(!b.name||!b.email||!b.password||b.password.length<8) return send(res,400,{error:'Name, email and 8+ char password required'});
       if(db.users.some(u=>u.email===b.email.trim().toLowerCase())) return send(res,409,{error:'This email already has a ParkOS account (staff or customer). Sign in instead.'});
-      db.users.push(makeUser(b.name,b.email,b.password,'customer',b.siteId||'saket')); save();
+      if(b.plate && !PLATE.test(normPlate(b.plate))) return send(res,400,{error:'Invalid Indian plate format'});
+      db.users.push(makeUser(b.name,b.email,b.password,'customer',b.siteId||'saket',b.plate)); save();
       return send(res,201,{ok:true});
     }
     if (req.method==='POST' && url.pathname==='/api/login'){
@@ -146,7 +194,20 @@ const server = http.createServer(async (req,res)=>{
         const bay=db.bays.find(x=>x.siteId===siteId&&x.status==='free'&&(!b.type||x.type===b.type))||db.bays.find(x=>x.siteId===siteId&&x.status==='free');
         if(!bay) return send(res,409,{error:'Parking full'});
         bay.status='occupied';
-        const rec={id:crypto.randomUUID(),plate,siteId,bayId:bay.id,bayLabel:bay.label,entryAt:Date.now(),status:'active',customerId:b.customerId||null,ticket:crypto.randomBytes(3).toString('hex').toUpperCase()};
+        // Link to a customer account when staff supplies the customer's
+        // email, or when the plate is already known on a customer account
+        // (saved plate / their reservation / valet request). The basis is
+        // recorded so history can label how each record was matched.
+        let customerId=b.customerId||null, linked=null;
+        if (b.customerEmail) {
+          const cust=db.users.find(u=>u.role==='customer'&&u.email===b.customerEmail.trim().toLowerCase());
+          if (cust) { customerId=cust.id; linked='email'; }
+        }
+        if (!customerId) {
+          const cust=db.users.find(u=>u.role==='customer'&&knownPlates(u).has(plate));
+          if (cust) { customerId=cust.id; linked='plate'; }
+        } else if (!linked) linked='account';
+        const rec={id:crypto.randomUUID(),plate,siteId,bayId:bay.id,bayLabel:bay.label,entryAt:Date.now(),status:'active',customerId,linkedBy:linked,ticket:crypto.randomBytes(3).toString('hex').toUpperCase()};
         db.parking.push(rec); save();
         return send(res,201,rec);
       }
@@ -158,8 +219,16 @@ const server = http.createServer(async (req,res)=>{
         const q=bill(site,p.entryAt,Date.now());
         p.status='closed'; p.exitAt=Date.now(); p.amount=q.amount;
         const bay=db.bays.find(x=>x.id===p.bayId); if(bay) bay.status='free';
-        db.payments.push({id:crypto.randomUUID(),siteId:p.siteId,customerId:p.customerId,plate:p.plate,amount:q.amount,method:b.method||'cash',at:Date.now()});
+        db.payments.push({id:crypto.randomUUID(),siteId:p.siteId,customerId:p.customerId,linkedBy:p.linkedBy||null,plate:p.plate,amount:q.amount,method:b.method||'cash',at:Date.now()});
         save(); return send(res,200,{...p,...q});
+      }
+      if(url.pathname==='/api/vehicles' && req.method==='POST'){
+        if(user.role!=='customer') return send(res,403,{error:'Customer accounts only'});
+        const plate=normPlate(b.plate);
+        if(!PLATE.test(plate)) return send(res,400,{error:'Invalid Indian plate format'});
+        user.plates=user.plates||[];
+        if(!user.plates.includes(plate)) user.plates.push(plate);
+        save(); return send(res,200,{ok:true,plates:user.plates});
       }
       if(url.pathname==='/api/reserve' && req.method==='POST'){
         const plate=(b.plate||'').toUpperCase().replace(/[\s-]/g,'');
@@ -168,7 +237,7 @@ const server = http.createServer(async (req,res)=>{
         const bay=db.bays.find(x=>x.siteId===siteId&&x.status==='free');
         if(!bay) return send(res,409,{error:'No bay available'});
         bay.status='reserved';
-        const rec={id:crypto.randomUUID(),plate,siteId,bayId:bay.id,bayLabel:bay.label,arrival:b.arrival||null,status:'held',customerId:user.id,code:crypto.randomBytes(3).toString('hex').toUpperCase()};
+        const rec={id:crypto.randomUUID(),plate,siteId,bayId:bay.id,bayLabel:bay.label,arrival:b.arrival||null,status:'held',customerId:user.id,at:Date.now(),code:crypto.randomBytes(3).toString('hex').toUpperCase()};
         db.reservations.push(rec); save(); return send(res,201,rec);
       }
       if(url.pathname==='/api/valet' && req.method==='POST'){

@@ -6,7 +6,8 @@ let base, token, adminId;
 before(async () => { await new Promise(r => server.listen(0, r)); base = 'http://127.0.0.1:' + server.address().port; });
 after(() => server.close());
 async function call(p, body, auth) {
-  const r = await fetch(base + p, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const tok = typeof auth === 'string' ? auth : token;
+  const r = await fetch(base + p, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, data: await r.json() };
 }
 test('plate validation', () => { assert.ok(PLATE.test('DL8CAF1234')); assert.ok(!PLATE.test('HELLO')); });
@@ -65,4 +66,55 @@ test('employee ID: staff needs it, customer does not', async () => {
   const c = await call('/api/login', { email: 'c@test.in', password: 'password123', portal: 'customer' });
   assert.equal(c.status, 200);
   assert.equal(c.data.user.employeeId, null);
+});
+
+test('customer history: plate/email linking, stats, isolation', async () => {
+  // customer with a saved plate (registered in portal test as c@test.in, no plate)
+  const custLogin = await call('/api/login', { email: 'c@test.in', password: 'password123', portal: 'customer' });
+  const cust = custLogin.data.token;
+  // staff checks in a car with the customer's email -> linked by email
+  const e1 = await call('/api/entry', { plate: 'MH12AB1234', siteId: 'saket', customerEmail: 'c@test.in' }, true);
+  assert.equal(e1.status, 201); assert.equal(e1.data.linkedBy, 'email');
+  await call('/api/exit', { id: e1.data.id, method: 'upi' }, true);
+  // staff checks in an unknown plate, no email -> unlinked until claimed
+  const e2 = await call('/api/entry', { plate: 'KA05MN4321', siteId: 'saket' }, true);
+  assert.equal(e2.data.customerId, null);
+  await call('/api/exit', { id: e2.data.id }, true);
+  // unrelated visit must never appear
+  const e3 = await call('/api/entry', { plate: 'UP16CD9999', siteId: 'saket' }, true);
+  await call('/api/exit', { id: e3.data.id }, true);
+
+  let st = await call('/api/state', null, cust);
+  assert.equal(st.data.history.stats.totalVisits, 1);
+  assert.equal(st.data.history.sessions[0].linkedBy, 'email');
+  assert.equal(st.data.history.stats.paymentsCount, 1);
+  assert.ok(!st.data.history.sessions.some(s => s.plate === 'KA05MN4321'));
+
+  // customer links their plate -> past session + payment appear, labelled plate
+  assert.equal((await call('/api/vehicles', { plate: 'ka05mn4321' }, cust)).status, 200);
+  assert.equal((await call('/api/vehicles', { plate: 'BAD' }, cust)).status, 400);
+  st = await call('/api/state', null, cust);
+  assert.equal(st.data.history.stats.totalVisits, 2);
+  assert.equal(st.data.history.stats.completedVisits, 2);
+  assert.equal(st.data.history.stats.paymentsCount, 2);
+  assert.equal(st.data.history.stats.totalSpent, 0); // grace period bills
+  assert.ok(st.data.history.plates.includes('KA05MN4321'));
+  assert.equal(st.data.history.sessions.find(s => s.plate === 'KA05MN4321').linkedBy, 'plate');
+  assert.ok(!st.data.history.sessions.some(s => s.plate === 'UP16CD9999'));
+  assert.ok(st.data.history.stats.lastVisitAt > 0);
+
+  // future entry with the known plate auto-links; reservation shows in history
+  const e4 = await call('/api/entry', { plate: 'KA05MN4321', siteId: 'saket' }, true);
+  assert.equal(e4.data.linkedBy, 'plate');
+  await call('/api/exit', { id: e4.data.id }, true);
+  assert.equal((await call('/api/reserve', { plate: 'KA05MN4321', siteId: 'saket' }, cust)).status, 201);
+  st = await call('/api/state', null, cust);
+  assert.equal(st.data.history.stats.totalVisits, 3);
+  assert.equal(st.data.history.stats.reservationsCount, 1);
+  assert.equal(st.data.history.reservations[0].plate, 'KA05MN4321');
+
+  // staff cannot use the customer vehicle endpoint; staff state has no history
+  assert.equal((await call('/api/vehicles', { plate: 'DL8CAF1234' }, true)).status, 403);
+  const adminState = await call('/api/state', null, true);
+  assert.equal(adminState.data.history, null);
 });
