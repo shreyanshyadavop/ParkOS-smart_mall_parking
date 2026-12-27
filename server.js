@@ -1,0 +1,164 @@
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+function seedBays(siteId) {
+  const bays = [];
+  const types = ['standard','standard','standard','compact','ev','premium','accessible'];
+  for (let floor = 1; floor <= 2; floor++)
+    for (let i = 1; i <= 30; i++)
+      bays.push({ id: `${siteId}-F${floor}-${String(i).padStart(2,'0')}`, siteId, floor, label: `F${floor}-${String(i).padStart(2,'0')}`, type: types[i % types.length], status: 'free' });
+  return bays;
+}
+function freshDb() {
+  const sites = [
+    { id:'saket', name:'Saket, Delhi', tariff:{ graceMin:15, hourly:40, dailyCap:400, lostTicket:200 } },
+    { id:'andheri', name:'Andheri, Mumbai', tariff:{ graceMin:15, hourly:50, dailyCap:500, lostTicket:250 } },
+  ];
+  return { users:[], sessions:[], sites, bays:[...seedBays('saket'),...seedBays('andheri')], parking:[], reservations:[], valet:[], payments:[], audit:[] };
+}
+let db;
+try { db = JSON.parse(fs.readFileSync(DATA_FILE,'utf8')); } catch { db = freshDb(); save(); }
+function save(){ const tmp = DATA_FILE+'.tmp'; fs.writeFileSync(tmp, JSON.stringify(db,null,2)); fs.renameSync(tmp, DATA_FILE); }
+function hashPw(pw, salt){ return crypto.pbkdf2Sync(pw, salt, 210000, 32, 'sha256').toString('hex'); }
+function makeUser(name,email,password,role,siteId){
+  const salt = crypto.randomBytes(16).toString('hex');
+  return { id:crypto.randomUUID(), name, email:email.toLowerCase(), role, siteId:siteId||null, salt, hash:hashPw(password,salt), createdAt:Date.now() };
+}
+function auth(req){
+  const token = (req.headers.authorization||'').replace('Bearer ','');
+  const s = db.sessions.find(x=>x.token===token && x.expires>Date.now());
+  return s ? db.users.find(u=>u.id===s.userId) : null;
+}
+function send(res, code, obj){ res.writeHead(code,{'Content-Type':'application/json'}); res.end(JSON.stringify(obj)); }
+function body(req){ return new Promise(r=>{ let d=''; req.on('data',c=>d+=c); req.on('end',()=>{ try{r(JSON.parse(d||'{}'))}catch{r({})} }); }); }
+const PLATE = /^[A-Z]{2}[0-9]{1,2}[A-Z]{1,3}[0-9]{4}$|^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$/;
+function bill(site, entryAt, exitAt){
+  const mins = Math.max(0, Math.round((exitAt-entryAt)/60000));
+  if (mins <= site.tariff.graceMin) return { mins, amount:0 };
+  const hours = Math.ceil((mins - site.tariff.graceMin)/60);
+  return { mins, amount: Math.min(hours*site.tariff.hourly, site.tariff.dailyCap) };
+}
+function publicState(user){
+  const siteIds = user.role==='admin' ? db.sites.map(s=>s.id) : [user.siteId].filter(Boolean);
+  const seeAll = ['admin','manager','valet'].includes(user.role);
+  return {
+    user:{ id:user.id,name:user.name,email:user.email,role:user.role,siteId:user.siteId },
+    sites: db.sites,
+    bays: db.bays.filter(b=>siteIds.length===0||siteIds.includes(b.siteId)||user.role==='customer'),
+    parking: db.parking.filter(p=>seeAll ? siteIds.includes(p.siteId) : p.customerId===user.id),
+    reservations: db.reservations.filter(r=>seeAll ? siteIds.includes(r.siteId) : r.customerId===user.id),
+    valet: db.valet.filter(v=>seeAll ? siteIds.includes(v.siteId) : v.customerId===user.id),
+    payments: seeAll ? db.payments.filter(p=>siteIds.includes(p.siteId)) : db.payments.filter(p=>p.customerId===user.id),
+    staff: user.role==='admin'||user.role==='manager' ? db.users.map(u=>({id:u.id,name:u.name,email:u.email,role:u.role,siteId:u.siteId})) : [],
+  };
+}
+
+const server = http.createServer(async (req,res)=>{
+  const url = new URL(req.url, 'http://x');
+  try{
+    if (url.pathname==='/api/health') return send(res,200,{ok:true,setupNeeded:db.users.length===0});
+    if (req.method==='POST' && url.pathname==='/api/setup'){
+      if (db.users.length) return send(res,409,{error:'Setup already done'});
+      const b=await body(req);
+      if(!b.name||!b.email||!b.password||b.password.length<8) return send(res,400,{error:'Name, email and 8+ char password required'});
+      const u=makeUser(b.name,b.email,b.password,'admin',null); db.users.push(u); save();
+      return send(res,201,{ok:true});
+    }
+    if (req.method==='POST' && url.pathname==='/api/register'){
+      const b=await body(req);
+      if(!b.name||!b.email||!b.password||b.password.length<8) return send(res,400,{error:'Name, email and 8+ char password required'});
+      if(db.users.some(u=>u.email===b.email.toLowerCase())) return send(res,409,{error:'Email already registered'});
+      db.users.push(makeUser(b.name,b.email,b.password,'customer',b.siteId||'saket')); save();
+      return send(res,201,{ok:true});
+    }
+    if (req.method==='POST' && url.pathname==='/api/login'){
+      const b=await body(req);
+      const u=db.users.find(x=>x.email===(b.email||'').toLowerCase());
+      if(!u || hashPw(b.password||'',u.salt)!==u.hash) return send(res,401,{error:'Invalid email or password'});
+      const token=crypto.randomBytes(32).toString('hex');
+      db.sessions.push({token,userId:u.id,expires:Date.now()+7*864e5}); save();
+      return send(res,200,{token,user:{name:u.name,role:u.role}});
+    }
+    if (url.pathname==='/api/quickpay' && req.method==='GET'){
+      const plate=(url.searchParams.get('plate')||'').toUpperCase().replace(/[\s-]/g,'');
+      const p=db.parking.find(x=>x.plate===plate&&x.status==='active');
+      if(!p) return send(res,404,{error:'No active parking for this plate'});
+      const site=db.sites.find(s=>s.id===p.siteId);
+      return send(res,200,{plate:plate.slice(0,2)+'••'+plate.slice(-4),bay:p.bayLabel,site:site.name,...bill(site,p.entryAt,Date.now())});
+    }
+    // everything below needs auth
+    const user=auth(req);
+    if(url.pathname.startsWith('/api/')){
+      if(!user) return send(res,401,{error:'Login required'});
+      if(url.pathname==='/api/state') return send(res,200,publicState(user));
+      const b=await body(req);
+      if(url.pathname==='/api/staff' && req.method==='POST'){
+        if(!['admin','manager'].includes(user.role)) return send(res,403,{error:'Not allowed'});
+        if(!['manager','valet','customer'].includes(b.role)) return send(res,400,{error:'Invalid role'});
+        if(db.users.some(u=>u.email===(b.email||'').toLowerCase())) return send(res,409,{error:'Email exists'});
+        db.users.push(makeUser(b.name,b.email,b.password,b.role,b.siteId||user.siteId||'saket')); save();
+        return send(res,201,{ok:true});
+      }
+      if(url.pathname==='/api/entry' && req.method==='POST'){
+        if(!['admin','manager','valet'].includes(user.role)) return send(res,403,{error:'Staff only'});
+        const plate=(b.plate||'').toUpperCase().replace(/[\s-]/g,'');
+        if(!PLATE.test(plate)) return send(res,400,{error:'Invalid Indian plate format'});
+        const siteId=b.siteId||user.siteId||'saket';
+        if(db.parking.some(p=>p.plate===plate&&p.status==='active')) return send(res,409,{error:'Vehicle already inside'});
+        const bay=db.bays.find(x=>x.siteId===siteId&&x.status==='free'&&(!b.type||x.type===b.type))||db.bays.find(x=>x.siteId===siteId&&x.status==='free');
+        if(!bay) return send(res,409,{error:'Parking full'});
+        bay.status='occupied';
+        const rec={id:crypto.randomUUID(),plate,siteId,bayId:bay.id,bayLabel:bay.label,entryAt:Date.now(),status:'active',customerId:b.customerId||null,ticket:crypto.randomBytes(3).toString('hex').toUpperCase()};
+        db.parking.push(rec); save();
+        return send(res,201,rec);
+      }
+      if(url.pathname==='/api/exit' && req.method==='POST'){
+        if(!['admin','manager','valet'].includes(user.role)) return send(res,403,{error:'Staff only'});
+        const p=db.parking.find(x=>x.id===b.id&&x.status==='active');
+        if(!p) return send(res,404,{error:'Active session not found'});
+        const site=db.sites.find(s=>s.id===p.siteId);
+        const q=bill(site,p.entryAt,Date.now());
+        p.status='closed'; p.exitAt=Date.now(); p.amount=q.amount;
+        const bay=db.bays.find(x=>x.id===p.bayId); if(bay) bay.status='free';
+        db.payments.push({id:crypto.randomUUID(),siteId:p.siteId,customerId:p.customerId,plate:p.plate,amount:q.amount,method:b.method||'cash',at:Date.now()});
+        save(); return send(res,200,{...p,...q});
+      }
+      if(url.pathname==='/api/reserve' && req.method==='POST'){
+        const plate=(b.plate||'').toUpperCase().replace(/[\s-]/g,'');
+        if(!PLATE.test(plate)) return send(res,400,{error:'Invalid Indian plate format'});
+        const siteId=b.siteId||user.siteId||'saket';
+        const bay=db.bays.find(x=>x.siteId===siteId&&x.status==='free');
+        if(!bay) return send(res,409,{error:'No bay available'});
+        bay.status='reserved';
+        const rec={id:crypto.randomUUID(),plate,siteId,bayId:bay.id,bayLabel:bay.label,arrival:b.arrival||null,status:'held',customerId:user.id,code:crypto.randomBytes(3).toString('hex').toUpperCase()};
+        db.reservations.push(rec); save(); return send(res,201,rec);
+      }
+      if(url.pathname==='/api/valet' && req.method==='POST'){
+        if(b.action==='request'){
+          const rec={id:crypto.randomUUID(),plate:(b.plate||'').toUpperCase(),siteId:b.siteId||user.siteId||'saket',status:'requested',customerId:user.id,at:Date.now()};
+          db.valet.push(rec); save(); return send(res,201,rec);
+        }
+        const v=db.valet.find(x=>x.id===b.id); if(!v) return send(res,404,{error:'Not found'});
+        const next={requested:'accepted',accepted:'parked',parked:'retrieval',retrieval:'delivered'};
+        if(!next[v.status]) return send(res,409,{error:'Already delivered'});
+        v.status=next[v.status]; save(); return send(res,200,v);
+      }
+      return send(res,404,{error:'Unknown API'});
+    }
+    // static
+    const file = url.pathname==='/' ? 'index.html' : url.pathname.slice(1);
+    const fp = path.join(PUBLIC_DIR, path.normalize(file));
+    if(!fp.startsWith(PUBLIC_DIR) || !fs.existsSync(fp)){ res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200,{'Content-Type': fp.endsWith('.html')?'text/html':'text/plain'});
+    res.end(fs.readFileSync(fp));
+  }catch(e){ send(res,500,{error:e.message}); }
+});
+if(require.main===module) server.listen(PORT,()=>console.log('ParkOS listening on '+PORT));
+module.exports={server,bill,PLATE};

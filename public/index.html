@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ParkOS — Smart Mall Parking</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7f9;color:#14181d}
+header{background:#10151c;color:#fff;padding:16px 24px;display:flex;justify-content:space-between;align-items:center}
+main{max-width:1100px;margin:0 auto;padding:24px}
+.card{background:#fff;border:1px solid #e3e7ec;border-radius:12px;padding:20px;margin-bottom:16px}
+input,select,button{padding:10px 12px;border:1px solid #cfd6de;border-radius:8px;font-size:15px}
+button{background:#0f6b4f;color:#fff;border:0;cursor:pointer;font-weight:600}button.ghost{background:#fff;color:#14181d;border:1px solid #cfd6de}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:8px}
+.bay{padding:10px 4px;text-align:center;border-radius:8px;font-size:12px;border:1px solid #e3e7ec}
+.free{background:#e7f6ee}.occupied{background:#fde8e8}.reserved{background:#fff3d6}.muted{color:#66707c}.err{color:#b3261e}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #eef1f4;text-align:left}
+</style></head><body>
+<header><strong>ParkOS</strong><span id="who"></span></header>
+<main id="app">Loading…</main>
+<script>
+let token=localStorage.getItem('parkos_token')||'', state=null;
+const app=document.getElementById('app');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path,opts={}){const r=await fetch(path,{method:opts.method||'GET',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:opts.body?JSON.stringify(opts.body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d}
+function loginView(setup){
+ app.innerHTML=`<div class="card" style="max-width:440px;margin:40px auto">
+ <h2>${setup?'Create admin account':'Sign in'}</h2>
+ ${setup?'<p class="muted">First run: create the admin. No default account exists.</p>':''}
+ <div class="row" style="flex-direction:column;align-items:stretch">
+ ${setup||window._reg?'<input id="name" placeholder="Full name">':''}
+ <input id="email" type="email" placeholder="Email"><input id="pw" type="password" placeholder="Password">
+ <button onclick="doAuth(${setup})">${setup?'Create admin':window._reg?'Create customer account':'Sign in'}</button>
+ ${!setup?`<button class="ghost" onclick="window._reg=!window._reg;loginView(false)">${window._reg?'Back to sign in':'New customer? Create account'}</button>`:''}
+ <p class="err" id="err"></p></div></div>
+ <div class="card" style="max-width:440px;margin:0 auto"><h3>Quick pay</h3>
+ <div class="row"><input id="qp" placeholder="Plate e.g. DL8CAF1234"><button onclick="quickpay()">Check amount</button></div><p id="qpr"></p></div>`;
+}
+async function doAuth(setup){
+ try{
+  const body={name:document.getElementById('name')?.value,email:document.getElementById('email').value,password:document.getElementById('pw').value};
+  if(setup)await api('/api/setup',{method:'POST',body});
+  else if(window._reg)await api('/api/register',{method:'POST',body});
+  const d=await api('/api/login',{method:'POST',body});token=d.token;localStorage.setItem('parkos_token',token);load();
+ }catch(e){document.getElementById('err').textContent=e.message}
+}
+async function quickpay(){try{const d=await api('/api/quickpay?plate='+encodeURIComponent(document.getElementById('qp').value));document.getElementById('qpr').textContent=`${d.plate} · ${d.site} · Bay ${d.bay} · ${d.mins} min · ₹${d.amount}`}catch(e){document.getElementById('qpr').textContent=e.message}}
+async function load(){
+ try{state=await api('/api/state');render()}
+ catch{const h=await api('/api/health');loginView(h.setupNeeded)}
+}
+function render(){
+ const u=state.user;document.getElementById('who').innerHTML=`${esc(u.name)} · ${esc(u.role)} <button class="ghost" onclick="localStorage.removeItem('parkos_token');location.reload()">Logout</button>`;
+ const siteOpts=state.sites.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
+ const free=state.bays.filter(b=>b.status==='free').length;
+ const revenue=state.payments.reduce((a,p)=>a+p.amount,0);
+ app.innerHTML=`
+ <div class="card"><h2>${esc(u.role[0].toUpperCase()+u.role.slice(1))} portal</h2>
+ <p class="muted">${free} of ${state.bays.length} bays free · ${state.parking.filter(p=>p.status==='active').length} vehicles inside · revenue recorded ₹${revenue}</p></div>
+ ${['admin','manager','valet'].includes(u.role)?`<div class="card"><h3>Gate entry</h3><div class="row">
+   <input id="plate" placeholder="Plate DL8CAF1234"><select id="site">${siteOpts}</select>
+   <select id="btype"><option value="">Any bay</option><option>standard</option><option>compact</option><option>ev</option><option>premium</option><option>accessible</option></select>
+   <button onclick="entry()">Check in</button></div><p class="err" id="eerr"></p></div>`:''}
+ <div class="card"><h3>Live slot map</h3><div class="grid">${state.bays.map(b=>`<div class="bay ${b.status}">${esc(b.label)}<br>${esc(b.type)}<br>${esc(b.status)}</div>`).join('')}</div></div>
+ <div class="card"><h3>Active parking</h3><table><tr><th>Plate</th><th>Bay</th><th>Ticket</th><th>Since</th><th></th></tr>
+ ${state.parking.filter(p=>p.status==='active').map(p=>`<tr><td>${esc(p.plate)}</td><td>${esc(p.bayLabel)}</td><td>${esc(p.ticket)}</td><td>${new Date(p.entryAt).toLocaleTimeString()}</td>
+ <td>${['admin','manager','valet'].includes(u.role)?`<button onclick="exitCar('${p.id}')">Exit & bill</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5" class="muted">No vehicles inside</td></tr>'}</table></div>
+ <div class="card"><h3>Reservations</h3><div class="row"><input id="rplate" placeholder="Plate"><select id="rsite">${siteOpts}</select><button onclick="reserve()">Reserve bay</button></div>
+ <table>${state.reservations.map(r=>`<tr><td>${esc(r.plate)}</td><td>${esc(r.bayLabel)}</td><td>${esc(r.code)}</td><td>${esc(r.status)}</td></tr>`).join('')}</table></div>
+ <div class="card"><h3>Valet</h3><div class="row"><input id="vplate" placeholder="Plate"><button onclick="valetReq()">Request valet</button></div>
+ <table>${state.valet.map(v=>`<tr><td>${esc(v.plate)}</td><td>${esc(v.status)}</td><td>${['admin','manager','valet'].includes(u.role)&&v.status!=='delivered'?`<button onclick="valetNext('${v.id}')">Advance</button>`:''}</td></tr>`).join('')}</table></div>
+ ${['admin','manager'].includes(u.role)?`<div class="card"><h3>Staff</h3><div class="row">
+  <input id="sname" placeholder="Name"><input id="semail" placeholder="Email"><input id="spw" type="password" placeholder="Password">
+  <select id="srole"><option>manager</option><option>valet</option><option>customer</option></select><select id="ssite">${siteOpts}</select>
+  <button onclick="addStaff()">Add</button></div>
+  <table>${state.staff.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.email)}</td><td>${esc(s.role)}</td><td>${esc(s.siteId||'all')}</td></tr>`).join('')}</table></div>`:''}`;
+}
+async function entry(){try{await api('/api/entry',{method:'POST',body:{plate:plate.value,siteId:site.value,type:btype.value}});load()}catch(e){eerr.textContent=e.message}}
+async function exitCar(id){const d=await api('/api/exit',{method:'POST',body:{id}});alert(`Bill ₹${d.amount} for ${d.mins} min`);load()}
+async function reserve(){await api('/api/reserve',{method:'POST',body:{plate:rplate.value,siteId:rsite.value}});load()}
+async function valetReq(){await api('/api/valet',{method:'POST',body:{action:'request',plate:vplate.value}});load()}
+async function valetNext(id){await api('/api/valet',{method:'POST',body:{id}});load()}
+async function addStaff(){await api('/api/staff',{method:'POST',body:{name:sname.value,email:semail.value,password:spw.value,role:srole.value,siteId:ssite.value}});load()}
+load();
+</script></body></html>
