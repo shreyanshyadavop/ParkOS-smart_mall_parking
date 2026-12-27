@@ -15,17 +15,28 @@ tiered billing with a daily cap, and public quick-pay lookup.
   **Staff / Customer tabs**: the server checks the selected tab against the
   account's role and rejects a mismatch, and one email can hold only one
   account across both portals — so identical credentials can never cross
-  from staff into customer (or back). Staff sign-in also requires the
-  **employee ID** (`PK-XXXXXX`) issued when the account is created — shown
-  to the admin at creation and in the Staff list, and to each staff member
-  in their own profile. Customers sign in with email + password only.
+  from staff into customer (or back). All sign-in failures return one
+  generic error (no hint whether the email, portal, password or employee
+  ID was wrong), and repeated failures are rate-limited. Staff sign-in
+  also requires the **employee ID** (`PK-XXXXXX`) issued when the account
+  is created — shown to the admin at creation and in the admin's Staff
+  list, and to each staff member in their own profile; managers never see
+  other people's employee IDs. Customers sign in with email + password
+  only. Sign-out revokes the session on the server.
 - **Live slot map** — 60 bays per site across 2 floors (compact, standard,
-  EV, accessible, premium) with free / occupied / reserved states.
+  EV, accessible, premium) with free / occupied / reserved states. The
+  dashboard polls for fresh state every 15 seconds (typing is preserved).
 - **Gate operations** — Indian plate validation (including BH series),
   duplicate-plate guard, automatic bay allocation by type, ticket code.
-- **Billing** — 15-minute grace period, hourly rate per site, daily cap.
-  Exit computes the bill server-side and records the payment.
+- **Billing** — 15-minute grace period, hourly rate per site, daily cap
+  applied per 24 hours (a 25-hour stay is one capped day + 1 hour). Exit
+  asks for confirmation, computes the bill server-side and records the
+  payment. Manager/valet accounts are pinned to their own site for gate
+  entry, exit, staff creation and valet advancement; admin works across
+  sites.
 - **Reservations** — reserve a bay in advance, get a reservation code.
+  Max 3 held reservations per account; a hold expires after 2 hours and
+  can be cancelled, freeing the bay.
 - **Valet flow** — requested → accepted → parked → retrieval → delivered,
   advanced by staff.
 - **Customer history** — customers see their own past parking sessions,
@@ -46,7 +57,8 @@ tiered billing with a daily cap, and public quick-pay lookup.
 - **Storage:** JSON file (`data.json`, override with `DATA_FILE`). Writes are
   atomic (temp file + rename).
 - **Auth:** email + password, PBKDF2-HMAC-SHA256 (210,000 iterations,
-  per-user salt), opaque bearer session tokens.
+  per-user salt), opaque bearer tokens stored SHA-256-hashed. See
+  `SECURITY.md` for the full, code-accurate security model.
 - **Frontend:** single-page vanilla JS in `public/index.html`, served by the
   same server.
 
@@ -54,7 +66,7 @@ tiered billing with a daily cap, and public quick-pay lookup.
 
 ```bash
 node server.js        # http://localhost:3000
-npm test              # smoke tests: plate, billing, setup→login→entry→exit
+npm test              # tests: plate, per-day billing, auth, site-scope authz, reservation cap/expiry, logout, rate limit
 ```
 
 First visit: create the admin account, then add manager/valet staff from the

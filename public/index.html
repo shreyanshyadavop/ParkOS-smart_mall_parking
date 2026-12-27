@@ -123,6 +123,7 @@ button,input,select{font:inherit;color:inherit}
 .form-row{display:grid;grid-template-columns:1.4fr 1fr 1fr auto;gap:14px;align-items:end}
 .form-row.three{grid-template-columns:1.4fr 1fr auto}
 .form-row.two{grid-template-columns:1.4fr auto}
+.form-row.staff-form{grid-template-columns:1fr 1.2fr 1fr .8fr 1fr auto}
 .legend{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:var(--ink-2)}
 .legend span{display:inline-flex;align-items:center;gap:7px}
 .legend i{width:12px;height:12px;border-radius:4px;display:inline-block}
@@ -170,8 +171,9 @@ tr:last-child td{border-bottom:0}
 .toast.err{background:var(--red)}
 
 @media (max-width:960px){
-  .login{grid-template-columns:1fr}
-  .login-brand{padding:32px 28px;gap:26px}
+  .login{display:flex;flex-direction:column}
+  .login-main{order:1;padding:36px 22px}
+  .login-brand{order:2;padding:32px 28px;gap:26px}
   .login-brand h1{font-size:28px}
   .bay-strip{display:none}
   .shell{grid-template-columns:1fr}
@@ -184,7 +186,7 @@ tr:last-child td{border-bottom:0}
   .stats{grid-template-columns:1fr 1fr}
   .stat:nth-child(3){border-left:0}
   .stat:nth-child(n+3){border-top:1px solid var(--line-2)}
-  .form-row,.form-row.three,.form-row.two{grid-template-columns:1fr}
+  .form-row,.form-row.three,.form-row.two,.form-row.staff-form{grid-template-columns:1fr}
   .panel{padding:22px 18px}
   .table-wrap{overflow-x:auto}
   table{min-width:560px}
@@ -199,7 +201,7 @@ tr:last-child td{border-bottom:0}
 <script>
 'use strict';
 let token = localStorage.getItem('parkos_token') || '';
-let state = null, registering = false, siteFilter = 'all', portal = 'staff';
+let state = null, registering = false, siteFilter = 'all', portal = 'staff', lastStateJson = '';
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN');
@@ -334,7 +336,7 @@ async function quickpay() {
 
 /* ---------------- dashboard ---------------- */
 async function load() {
-  try { state = await api('/api/state'); render(); }
+  try { state = await api('/api/state'); lastStateJson = JSON.stringify(state); render(); }
   catch { const h = await api('/api/health').catch(() => ({ setupNeeded: false })); loginView(h.setupNeeded); }
 }
 function siteName(id) { return (state.sites.find(s => s.id === id) || {}).name || id; }
@@ -356,6 +358,9 @@ function render() {
   const revenue = state.payments.reduce((a, p) => a + p.amount, 0);
   const occ = state.bays.length ? Math.round((state.bays.length - free) / state.bays.length * 100) : 0;
   const siteOpts = state.sites.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  const mySites = u.role === 'admin' ? state.sites : state.sites.filter(s => s.id === u.siteId);
+  const staffSiteOpts = mySites.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  const reserveSiteOpts = staff() ? staffSiteOpts : siteOpts;
 
   const shownSites = siteFilter === 'all' ? state.sites : state.sites.filter(s => s.id === siteFilter);
   const slotMap = shownSites.map(site => {
@@ -399,7 +404,7 @@ function render() {
           <h1>${staff() ? 'Parking, under control.' : 'Your parking, sorted.'}</h1>
           <p class="sub">${new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })} · ${state.sites.map(s => esc(s.name)).join('  ·  ')}</p>
         </div>
-        <span class="live"><i></i>Live</span>
+        <span class="live"><i></i>Live · refreshes every 15s</span>
       </div>
 
       <section class="stats" aria-label="Key numbers">
@@ -415,7 +420,7 @@ function render() {
         <div class="panel-head"><div><h2>Gate entry</h2><p>Plate in, bay assigned. Duplicate plates are refused automatically.</p></div></div>
         <form class="form-row" id="entryForm">
           <div class="field"><label for="plate">Vehicle plate</label><input id="plate" class="plate-input" placeholder="DL8CAF1234" required></div>
-          <div class="field"><label for="site">Site</label><select id="site">${siteOpts}</select></div>
+          <div class="field"><label for="site">Site</label><select id="site">${staffSiteOpts}</select></div>
           <div class="field"><label for="btype">Bay type</label><select id="btype">
             <option value="">Any available</option><option>standard</option><option>compact</option>
             <option>ev</option><option>premium</option><option>accessible</option></select></div>
@@ -428,7 +433,7 @@ function render() {
 
       <section class="panel" id="slotmap">
         <div class="panel-head">
-          <div><h2>Live slot map</h2><p>Updates the moment a vehicle checks in or out.</p></div>
+          <div><h2>Live slot map</h2><p>Refreshes automatically every 15 seconds.</p></div>
           <div class="legend"><span><i class="sw-free"></i>Free</span><span><i class="sw-occ"></i>Occupied</span><span><i class="sw-held"></i>Reserved</span></div>
         </div>
         <div class="site-filter" role="tablist" aria-label="Filter by site">
@@ -445,23 +450,25 @@ function render() {
           <tbody>${active.map(p => `<tr>
             <td class="plate">${esc(p.plate)}</td><td>${esc(siteName(p.siteId))}</td><td>${esc(p.bayLabel)}</td>
             <td>${esc(p.ticket)}</td><td>${new Date(p.entryAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</td>
-            <td style="text-align:right">${staff() ? `<button class="btn small" data-exit="${p.id}" type="button">Exit &amp; bill</button>` : ''}</td>
+            <td style="text-align:right">${staff() ? `<button class="btn small" data-exit="${p.id}" data-plate="${esc(p.plate)}" data-bay="${esc(p.bayLabel)}" type="button">Exit &amp; bill</button>` : ''}</td>
           </tr>`).join('')}</tbody></table></div>`
         : emptyState('No vehicles inside', staff() ? 'Check a vehicle in at the gate and it will appear here.' : 'When you park with us, your vehicle shows up here.')}
       </section>
 
       <section class="panel" id="reservations">
-        <div class="panel-head"><div><h2>Reservations</h2><p>Hold a bay before you arrive; show the code at the gate.</p></div></div>
+        <div class="panel-head"><div><h2>Reservations</h2><p>Hold a bay before you arrive; show the code at the gate. Max 3 held reservations per account; a hold expires after 2 hours.</p></div></div>
         <form class="form-row three" id="reserveForm" style="margin-bottom:8px">
           <div class="field"><label for="rplate">Vehicle plate</label><input id="rplate" class="plate-input" placeholder="DL8CAF1234" required></div>
-          <div class="field"><label for="rsite">Site</label><select id="rsite">${siteOpts}</select></div>
+          <div class="field"><label for="rsite">Site</label><select id="rsite">${reserveSiteOpts}</select></div>
           <button class="btn" type="submit">Reserve a bay</button>
         </form>
         ${state.reservations.length ? `<div class="table-wrap"><table>
-          <thead><tr><th>Plate</th><th>Site</th><th>Bay</th><th>Gate code</th><th>Status</th></tr></thead>
+          <thead><tr><th>Plate</th><th>Site</th><th>Bay</th><th>Gate code</th><th>Status</th><th>Hold expires</th><th></th></tr></thead>
           <tbody>${state.reservations.map(r => `<tr><td class="plate">${esc(r.plate)}</td><td>${esc(siteName(r.siteId))}</td>
             <td>${esc(r.bayLabel)}</td><td class="plate">${esc(r.code)}</td>
-            <td><span class="tag ${r.status === 'held' ? 'amber' : 'grey'}">${esc(r.status)}</span></td></tr>`).join('')}</tbody></table></div>`
+            <td><span class="tag ${r.status === 'held' ? 'amber' : 'grey'}">${esc(r.status)}</span></td>
+            <td>${r.status === 'held' ? fmtWhen(r.expiresAt || (r.at + 2 * 3600000)) : '—'}</td>
+            <td style="text-align:right">${r.status === 'held' ? `<button class="btn ghost small" data-cancel-res="${r.id}" data-plate="${esc(r.plate)}" type="button">Cancel</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
         : emptyState('No reservations yet', 'Reserve a bay above and it will be held for your plate.')}
       </section>
 
@@ -527,12 +534,12 @@ function render() {
       ${canManage() ? `
       <section class="panel" id="staff">
         <div class="panel-head"><div><h2>Staff</h2><p>People who can sign in, and where they work.</p></div></div>
-        <form class="form-row" id="staffForm" style="grid-template-columns:1fr 1.2fr 1fr .8fr 1fr auto;margin-bottom:8px">
+        <form class="form-row staff-form" id="staffForm" style="margin-bottom:8px">
           <div class="field"><label for="sname">Name</label><input id="sname" placeholder="Full name" required></div>
           <div class="field"><label for="semail">Email</label><input id="semail" type="email" placeholder="name@parkos.in" required></div>
           <div class="field"><label for="spw">Password</label><input id="spw" type="password" placeholder="8+ characters" required></div>
-          <div class="field"><label for="srole">Role</label><select id="srole"><option>manager</option><option>valet</option><option>customer</option></select></div>
-          <div class="field"><label for="ssite">Site</label><select id="ssite">${siteOpts}</select></div>
+          <div class="field"><label for="srole">Role</label><select id="srole">${u.role === 'admin' ? '<option>manager</option>' : ''}<option>valet</option><option>customer</option></select></div>
+          <div class="field"><label for="ssite">Site</label><select id="ssite">${staffSiteOpts}</select></div>
           <button class="btn" type="submit">Add</button>
         </form>
         <div class="table-wrap"><table>
@@ -544,7 +551,8 @@ function render() {
     </main>
   </div>`;
 
-  document.getElementById('logoutBtn').addEventListener('click', () => {
+  document.getElementById('logoutBtn').addEventListener('click', async () => {
+    try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* clear locally regardless */ }
     localStorage.removeItem('parkos_token'); token = ''; state = null; load();
   });
   document.querySelectorAll('[data-site]').forEach(chip =>
@@ -553,6 +561,8 @@ function render() {
     b.addEventListener('click', () => exitCar(b)));
   document.querySelectorAll('[data-valet]').forEach(b =>
     b.addEventListener('click', () => valetNext(b)));
+  document.querySelectorAll('[data-cancel-res]').forEach(b =>
+    b.addEventListener('click', () => cancelReservation(b)));
 
   const entryForm = document.getElementById('entryForm');
   if (entryForm) entryForm.addEventListener('submit', async e => {
@@ -611,6 +621,7 @@ function render() {
   });
 }
 async function exitCar(btn) {
+  if (!confirm(`Exit ${btn.dataset.plate} from bay ${btn.dataset.bay} and record its bill? This closes the parking session.`)) return;
   busy(btn, true, 'Billing…');
   try {
     const d = await api('/api/exit', { method: 'POST', body: { id: btn.dataset.exit } });
@@ -618,12 +629,43 @@ async function exitCar(btn) {
     await load();
   } catch (e) { toast(e.message, true); busy(btn, false); }
 }
+async function cancelReservation(btn) {
+  if (!confirm(`Cancel the held reservation for ${btn.dataset.plate}? The bay will be released.`)) return;
+  busy(btn, true, 'Cancelling…');
+  try { await api('/api/reserve/cancel', { method: 'POST', body: { id: btn.dataset.cancelRes } });
+    toast('Reservation cancelled, bay released.'); await load(); }
+  catch (e) { toast(e.message, true); busy(btn, false); }
+}
 async function valetNext(btn) {
   busy(btn, true, 'Updating…');
   try { await api('/api/valet', { method: 'POST', body: { id: btn.dataset.valet } }); await load(); }
   catch (e) { toast(e.message, true); busy(btn, false); }
 }
-load();
+/* Live polling: refresh state every 15s while signed in and the tab is
+   visible. Re-render only when something changed, and carry form values,
+   focus and scroll across the re-render so typing is never wiped. */
+async function poll() {
+  if (!token || !state || document.visibilityState !== 'visible') return;
+  try {
+    const fresh = await api('/api/state');
+    const json = JSON.stringify(fresh);
+    if (json === lastStateJson) return;
+    lastStateJson = json;
+    const values = {};
+    document.querySelectorAll('input[id],select[id]').forEach(el => { values[el.id] = el.value; });
+    const focusId = document.activeElement && document.activeElement.id;
+    const scrollY = window.scrollY;
+    state = fresh; render();
+    for (const [id, v] of Object.entries(values)) {
+      const el = document.getElementById(id);
+      if (el && el.value !== v) el.value = v;
+    }
+    if (focusId && document.getElementById(focusId)) document.getElementById(focusId).focus();
+    window.scrollTo(0, scrollY);
+  } catch { /* transient failure: next poll retries; manual actions still surface errors */ }
+}
+setInterval(poll, 15000);
+load().then(() => { if (state) lastStateJson = JSON.stringify(state); });
 </script>
 </body>
 </html>
