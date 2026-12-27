@@ -17,12 +17,16 @@ tiered billing with a daily cap, and public quick-pay lookup.
   account across both portals — so identical credentials can never cross
   from staff into customer (or back). All sign-in failures return one
   generic error (no hint whether the email, portal, password or employee
-  ID was wrong), and repeated failures are rate-limited. Staff sign-in
-  also requires the **employee ID** (`PK-XXXXXX`) issued when the account
-  is created — shown to the admin at creation and in the admin's Staff
-  list, and to each staff member in their own profile; managers never see
-  other people's employee IDs. Customers sign in with email + password
-  only. Sign-out revokes the session on the server.
+  ID was wrong), and repeated failures are rate-limited. Manager/valet
+  sign-in also requires the **employee ID** (`PK-XXXXXX`) issued when the
+  account is created — shown to the admin at creation and in the admin's
+  Staff list, and to each staff member in their own sidebar profile;
+  managers never see other people's employee IDs. The admin may leave the
+  ID blank and sign in with email + password (so an admin who never noted
+  the ID is not locked out); the ID is then shown in a banner to note
+  down, and always in the sidebar. Customers sign in with email +
+  password only. Sign-out revokes the session on the server and returns
+  to the Staff sign-in tab.
 - **Live slot map** — 60 bays per site across 2 floors (compact, standard,
   EV, accessible, premium) with free / occupied / reserved states. The
   dashboard polls for fresh state every 15 seconds (typing is preserved).

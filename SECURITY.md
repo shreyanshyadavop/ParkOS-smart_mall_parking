@@ -19,7 +19,11 @@ for storage. There is no ORM, no React, and no separate API service.
   ~31 bits from a 32-symbol alphabet) issued when the account is created.
   It is a shared knowledge factor, not a second device factor. Legacy staff
   accounts created before employee IDs existed are issued one at their next
-  successful sign-in.
+  successful sign-in. One deliberate exception: the **admin** may leave the
+  ID blank and sign in with email + password alone, because there is nobody
+  above the admin to recover a forgotten ID — a wrong non-blank ID still
+  fails, and manager/valet accounts have no such exception. The admin's ID
+  is shown in a banner after such a sign-in and always in the sidebar.
 - **Generic sign-in errors:** unknown email, wrong password, wrong portal
   and wrong employee ID all return the same `401` with the same message, so
   the response does not reveal whether an account exists or which portal it

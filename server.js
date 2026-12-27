@@ -280,10 +280,18 @@ const server = http.createServer(async (req,res)=>{
       if((b.portal==='staff') !== isStaff(u)) return fail();
       // Staff sign-in needs a third factor: the employee ID issued when
       // the account was created. Customers sign in with email+password.
+      // Exception: the admin (the account that owns the system) may leave
+      // the ID blank and sign in with email+password alone — otherwise an
+      // admin who never noted the ID shown once at setup is locked out
+      // forever, with nobody above them to recover it. The ID is returned
+      // in the response and shown prominently so they can note it. A
+      // wrong non-blank ID still fails, and manager/valet accounts still
+      // require their ID.
       let employeeIdIssued = false;
       if (isStaff(u)) {
+        const givenId = (b.employeeId||'').toString().trim().toUpperCase();
         if (!u.employeeId) { u.employeeId = genEmployeeId(); employeeIdIssued = true; }
-        else if ((b.employeeId||'').toString().trim().toUpperCase() !== u.employeeId)
+        else if (givenId !== u.employeeId && !(u.role === 'admin' && !givenId))
           return fail();
       }
       loginFailures.delete(clientIp(req) + '|' + email);

@@ -54,9 +54,15 @@ test('portal partition: staff and customer cannot cross-login', async () => {
   assert.equal((await call('/api/register', { name: 'Dup', email: 'c@test.in', password: 'otherpass123' })).status, 409);
 });
 
-test('employee ID: staff needs it, customer does not', async () => {
-  // missing / wrong employee ID rejected even with right password
-  assert.equal((await call('/api/login', { email: 'a@test.in', password: 'password123', portal: 'staff' })).status, 401);
+test('employee ID: admin may leave it blank, other staff need it, customer does not', async () => {
+  // admin lockout recovery: blank ID + email/password signs in and the ID
+  // is returned so the UI can show it prominently to note down
+  const blank = await call('/api/login', { email: 'a@test.in', password: 'password123', portal: 'staff' });
+  assert.equal(blank.status, 200);
+  assert.equal(blank.data.user.employeeId, adminId);
+  const blank2 = await call('/api/login', { email: 'a@test.in', password: 'password123', portal: 'staff', employeeId: '  ' });
+  assert.equal(blank2.status, 200);
+  // a wrong non-blank ID is still rejected, even for the admin
   assert.equal((await call('/api/login', { email: 'a@test.in', password: 'password123', portal: 'staff', employeeId: 'PK-WRONG1' })).status, 401);
   // correct ID (case-insensitive) works
   assert.equal((await call('/api/login', { email: 'a@test.in', password: 'password123', portal: 'staff', employeeId: adminId.toLowerCase() })).status, 200);
