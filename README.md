@@ -1,6 +1,6 @@
 # ParkOS — Smart Mall Parking
 
-ParkOS is a multi-site mall parking management platform with role-based portals
+ParkOS is a mall parking management app for multiple sites, with separate portals
 for **Admin, Manager, Valet and Customer**, a live bay/slot map, gate
 entry/exit with Indian number-plate validation, advance reservations, a valet
 workflow, tiered billing with a daily cap, public quick-pay with UPI QR, and
@@ -69,10 +69,10 @@ codes, single admin) backstop the application checks against race conditions.
 
 ## Setup / run
 
-ParkOS was built for the Muse Spaces runtime: `server/src/actions.ts` uses
-its `defineAction` / `ctx.db` / `ctx.inference` APIs (the `@hatch/space-sdk`
-package, which is provided by that runtime and is not published to npm), and
-`client/build.mjs` uses its bundler. Within that runtime:
+The server actions use a hosted runtime SDK (`defineAction`, `ctx.db`,
+`ctx.inference` from `@hatch/space-sdk`, not published to npm) and
+`client/build.mjs` uses that runtime's bundler, so a fresh clone does not
+run standalone yet. In that runtime:
 
 ```bash
 bun install
@@ -93,7 +93,7 @@ action handlers themselves are plain TypeScript over Drizzle. `.env.example`
 lists the configuration names such a port would need — the current runtime
 needs none of them.
 
-## Honest limitations
+## Limitations
 
 - **Payments are recorded, not processed.** ParkOS records UPI/card/cash
   payments and can show a UPI QR for the mall's merchant ID, but it does not
@@ -108,6 +108,6 @@ needs none of them.
 - **Session tokens live in `localStorage`** (7-day expiry, hashed at rest,
   revoked on logout/password reset), so the app relies on React's output
   escaping — there is no `dangerouslySetInnerHTML` anywhere — rather than
-  httpOnly cookies, which the hosting runtime does not expose to actions.
+  httpOnly cookies, which the current runtime does not expose to actions.
 - **Occupancy forecast is a heuristic estimate** from recent entry/exit
   rhythm, labelled as an estimate in the UI — not an ML model.
